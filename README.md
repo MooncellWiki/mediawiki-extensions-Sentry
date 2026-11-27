@@ -7,7 +7,7 @@
 1. 在 MediaWiki 根目录检出扩展。使用 Mooncell 主仓库时，运行 `git submodule update --init extensions/Sentry`。其他安装可运行以下命令：
 
    ```sh
-   git clone --branch REL1_43 https://github.com/MooncellWiki/mediawiki-extensions-Sentry.git extensions/Sentry
+   git clone https://github.com/MooncellWiki/mediawiki-extensions-Sentry.git extensions/Sentry
    ```
 
 2. 把 `extensions/Sentry/composer.json` 加入 MediaWiki 根目录 `composer.local.json` 的 `extra.merge-plugin.include`，然后运行 `composer update sentry/sentry --with-dependencies`。Mooncell 主仓库已包含此配置，使用其锁文件时运行 `composer install` 即可。
