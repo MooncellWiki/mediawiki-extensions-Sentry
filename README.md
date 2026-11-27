@@ -1,54 +1,41 @@
 # Sentry
 
-把 MediaWiki 的异常和 PHP 错误上报到 [Sentry](https://sentry.io/) 的扩展。
-
-> [!WARNING]
-> 本扩展已不再积极维护。Mooncell 各站从 MediaWiki 1.43 起改为在站点配置里直接初始化 Sentry SDK 并注册 `LogException` 钩子，已经不再加载本扩展。仓库保留作参考，issue 和 PR 可能不会及时处理。
-
-## 工作方式
-
-- 注册 `LogException` 钩子，把 MediaWiki 记录的异常和 PHP 错误（`MWExceptionHandler` 会把 PHP 错误包装成 `ErrorException`）交给 `\Sentry\captureException()` 上报。
-- 被 `@`、AtEase 或 `error_reporting` 屏蔽的错误（钩子参数 `$suppressed` 为 `true`）不上报。这和 MediaWiki core 的处理一致：core 只把这类错误以 DEBUG 级别记到 `silenced-error` 频道。
-- Sentry SDK 在钩子处理器构造时初始化，也就是第一次触发 `LogException` 的时候。
+适用于 MediaWiki 1.43 的 Sentry 扩展。它捕获 MediaWiki 记录的异常和未被屏蔽的 PHP 错误，把同一次 Web 请求的错误、SDK 日志和性能剖析关联到同一条 trace。可在 Sentry 中按 `mw_request_id` 检索，或用 `mw.special=RunJobs` 筛选执行作业的 Web 请求。
 
 ## 安装
 
-要求 MediaWiki 1.35 及以上，依赖 `sentry/sentry` ^4.7。
+1. 在 MediaWiki 根目录检出扩展。使用 Mooncell 主仓库时，运行 `git submodule update --init extensions/Sentry`。其他安装可运行以下命令：
 
-1. 把仓库克隆到 `extensions/Sentry`。
-2. 在 MediaWiki 根目录的 `composer.local.json` 里，把 `extensions/Sentry/composer.json` 加进 `extra.merge-plugin.include`，然后运行 `composer update` 安装依赖。
-3. 在 `LocalSettings.php` 里启用并填写 DSN：
+   ```sh
+   git clone --branch REL1_43 https://github.com/MooncellWiki/mediawiki-extensions-Sentry.git extensions/Sentry
+   ```
 
-```php
-wfLoadExtension( 'Sentry' );
-$wgSentryDsn = 'https://examplePublicKey@o0.ingest.sentry.io/0';
-```
+2. 把 `extensions/Sentry/composer.json` 加入 MediaWiki 根目录 `composer.local.json` 的 `extra.merge-plugin.include`，然后运行 `composer update sentry/sentry --with-dependencies`。Mooncell 主仓库已包含此配置，使用其锁文件时运行 `composer install` 即可。
+3. 在 `LocalSettings.php` 中优先加载扩展，以便捕获其他扩展注册回调里的错误。站点配置中填写项目 DSN：
+
+   ```php
+   wfLoadExtension( 'Sentry' );
+   $wgMooncellSentryDsn = 'https://examplePublicKey@o0.ingest.sentry.io/0';
+   ```
 
 ## 配置
 
-| 变量 | 默认值 | 对应的 SDK 选项 |
-| --- | --- | --- |
-| `$wgSentryDsn` | `''` | `dsn` |
-| `$wgSentrySampleRate` | `1.0` | `sample_rate` |
-| `$wgSentryTraceSampleRate` | `0.1` | `traces_sample_rate` |
-| `$wgSentryProfileSampleRate` | `0.1` | `profiles_sample_rate` |
-| `$wgSentryBeforeSend` | `null` | `before_send`，设置了才会传给 SDK |
-
-各选项的含义见 [Sentry PHP SDK 的配置文档](https://docs.sentry.io/platforms/php/configuration/options/)。
-
-### 过滤事件
-
-用 `$wgSentryBeforeSend` 丢弃不想上报的事件，回调返回 `null` 即丢弃，详见 [Filtering](https://docs.sentry.io/platforms/php/configuration/filtering/)：
+默认上报所有符合过滤条件的错误，采样 1% 的 Web 请求，并对其中 10% 采集性能剖析（需要 Excimer）。SDK 结构化日志默认开启。可用 `$wgMooncellSentryOptions` 覆盖 SDK 选项，例如：
 
 ```php
-$wgSentryBeforeSend = static function ( \Sentry\Event $event, ?\Sentry\EventHint $hint ): ?\Sentry\Event {
-	if ( $hint !== null && $hint->exception instanceof MyException ) {
-		return null;
-	}
-	return $event;
-};
+$wgMooncellSentryOptions = [ 'traces_sample_rate' => 0.05 ];
+```
+
+从站点配置迁移时，先部署扩展并保留空 DSN，此时已初始化的 SDK 可以继续追踪请求。再移除站点原有的 SDK 初始化和 `LogException` 捕获回调，同时设置 `$wgMooncellSentryDsn`，避免重复上报。
+
+## 测试
+
+在已安装开发依赖的 MediaWiki 根目录运行：
+
+```sh
+vendor/bin/phpunit extensions/Sentry/tests/phpunit/unit/RequestTraceTest.php
 ```
 
 ## 许可证
 
-MIT
+GPL-2.0-or-later

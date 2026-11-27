@@ -1,0 +1,6 @@
+{
+	"name": "SentryTestPeer",
+	"manifest_version": 2,
+	"callback": "wfSentryTestPeerRegistration",
+	"ExtensionFunctions": [ "wfSentryTestPeerSetup" ]
+}

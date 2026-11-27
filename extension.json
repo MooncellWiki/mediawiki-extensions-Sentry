@@ -1,56 +1,36 @@
 {
 	"name": "Sentry",
-	"version": "0.1",
-	"author": "xwbx",
+	"version": "1.0.0",
+	"author": [
+		"Mooncell"
+	],
 	"url": "https://github.com/MooncellWiki/mediawiki-extensions-Sentry",
 	"descriptionmsg": "sentry-desc",
-	"license-name": "MIT",
+	"license-name": "GPL-2.0-or-later",
 	"type": "other",
 	"requires": {
-		"MediaWiki": ">= 1.35.0"
+		"MediaWiki": ">= 1.43.0"
 	},
 	"MessagesDirs": {
-		"Sentry": [
-			"i18n"
-		]
+		"Sentry": [ "i18n" ]
 	},
 	"AutoloadNamespaces": {
-		"MediaWiki\\Extension\\Sentry\\": "includes"
+		"MediaWiki\\Extension\\Sentry\\": "src/"
 	},
 	"Hooks": {
-		"LogException": "main"
+		"LogException": "MediaWiki\\Extension\\Sentry\\Hooks::onLogException",
+		"SpecialPageBeforeExecute": "MediaWiki\\Extension\\Sentry\\Hooks::onSpecialPageBeforeExecute"
 	},
-	"HookHandlers": {
-		"main": {
-			"class": "MediaWiki\\Extension\\Sentry\\SentryHooks",
-			"services": [
-				"MainConfig"
-			]
-		}
-	},
+	"manifest_version": 2,
+	"callback": "MediaWiki\\Extension\\Sentry\\Hooks::onRegistration",
 	"config": {
-		"SentryDsn": {
+		"MooncellSentryDsn": {
 			"value": "",
-			"description": "SentryDsn"
+			"description": "Site DSN. Empty keeps SDK initialization/exception capture disabled (legacy externally initialized clients can still be traced)."
 		},
-		"SentrySampleRate": {
-			"value": 1.0,
-			"description": "SentrySampleRate"
-		},
-		"SentryTraceSampleRate": {
-			"value": 0.1,
-			"description": "SentrySampleRate"
-		},
-		"SentryProfileSampleRate": {
-			"value": 0.1,
-			"description": "SentrySampleRate"
-		},
-		"SentryBeforeSend": {
-			"value": null
+		"MooncellSentryOptions": {
+			"value": {},
+			"description": "PHP SDK option overrides. Defaults: errors 100%, traces 1%, profiles 10% of sampled traces, SDK logs enabled."
 		}
-	},
-	"ConfigRegistry": {
-		"Sentry": "GlobalVarConfig::newInstance"
-	},
-	"manifest_version": 2
+	}
 }
