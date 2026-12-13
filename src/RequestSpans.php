@@ -11,17 +11,30 @@ use Sentry\Tracing\Transaction;
 use Throwable;
 use Wikimedia\ScopedCallback;
 
-/** One recorder per sampled web transaction. Keep room for the parser even on query-heavy pages. */
+/** One recorder per sampled web transaction. */
 final class RequestSpans {
-	private const MAX_IO_SPANS = 100;
-	private const MAX_PARSER_SPANS = 20;
 	private const MIN_CACHE_SECONDS = 0.001;
 
-	private int $ioCount = 0;
-	private int $parserCount = 0;
+	private array $remaining;
 	private array $totals = [];
 
-	public function __construct( private HubInterface $hub, private Transaction $transaction ) {
+	public function __construct(
+		private HubInterface $hub,
+		private Transaction $transaction,
+		int $maxIoSpans,
+		int $maxParserSpans
+	) {
+		$this->remaining = [ 'io' => $maxIoSpans, 'parser' => $maxParserSpans ];
+	}
+
+	/** Mark the request when the extension omits the first span over the limit. */
+	private function reserveSpan( string $group ): bool {
+		if ( $this->remaining[$group] <= 0 ) {
+			$this->totals["mw.spans.{$group}_limited"] = true;
+			return false;
+		}
+		$this->remaining[$group]--;
+		return true;
 	}
 
 	private function parent(): ?Span {
@@ -40,7 +53,7 @@ final class RequestSpans {
 		return new ScopedCallback( function () use ( $parent, $query, $start ) {
 			$end = microtime( true );
 			$this->countIO( 'db', $end - $start );
-			if ( $this->ioCount >= self::MAX_IO_SPANS ) {
+			if ( !$this->reserveSpan( 'io' ) ) {
 				return;
 			}
 			// Even generalized SQL can contain literals and comments. Only send an allowlisted
@@ -49,7 +62,6 @@ final class RequestSpans {
 				$query, $matches );
 			$verb = strtoupper( $matches[1] ?? 'SQL' );
 			$fingerprint = substr( hash( 'sha256', $query ), 0, 16 );
-			$this->ioCount++;
 			$parent->startChild( SpanContext::make()->setOp( 'db.sql.query' )
 				->setDescription( "$verb $fingerprint" )->setStartTimestamp( $start )
 				->setData( [ 'db.operation' => $verb ] ) )->finish( $end );
@@ -65,10 +77,9 @@ final class RequestSpans {
 		return new ScopedCallback( function () use ( $parent, $operation, $start ) {
 			$end = microtime( true );
 			$this->countIO( 'memcached', $end - $start );
-			if ( $end - $start < self::MIN_CACHE_SECONDS || $this->ioCount >= self::MAX_IO_SPANS ) {
+			if ( $end - $start < self::MIN_CACHE_SECONDS || !$this->reserveSpan( 'io' ) ) {
 				return;
 			}
-			$this->ioCount++;
 			$parent->startChild( SpanContext::make()->setOp( "cache.$operation" )
 				->setDescription( "Memcached $operation" )->setStartTimestamp( $start )
 				->setData( [ 'cache.system' => 'memcached' ] ) )->finish( $end );
@@ -87,11 +98,10 @@ final class RequestSpans {
 	/** Keep nested database/cache work under the active render or ParserCache lookup. */
 	public function measure( string $op, string $description, callable $work ): mixed {
 		$parent = $this->parent();
-		if ( !$parent || $this->parserCount >= self::MAX_PARSER_SPANS ) {
+		if ( !$parent || !$this->reserveSpan( 'parser' ) ) {
 			return $work( null );
 		}
 
-		$this->parserCount++;
 		$span = $parent->startChild( SpanContext::make()->setOp( $op )->setDescription( $description ) );
 		$this->hub->setSpan( $span );
 		try {
@@ -119,8 +129,7 @@ final class RequestSpans {
 		}
 		if ( $parent->getOp() === 'mw.parser' ) {
 			$parent->setData( $data );
-		} elseif ( $this->parserCount < self::MAX_PARSER_SPANS ) {
-			$this->parserCount++;
+		} elseif ( $this->reserveSpan( 'parser' ) ) {
 			$end = microtime( true );
 			$parent->startChild( SpanContext::make()->setOp( 'mw.parser' )->setDescription( 'Parser::parse' )
 				->setStartTimestamp( max( $parent->getStartTimestamp(), $end - $wall ) )

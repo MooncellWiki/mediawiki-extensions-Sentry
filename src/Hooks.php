@@ -127,12 +127,21 @@ final class Hooks {
 			self::$requestTrace = new RequestTrace( $hub, MW_ENTRY_POINT, RequestContext::getMain()->getRequest() );
 			$transaction = $hub->getTransaction();
 			if ( self::$instrumentationEnabled && $transaction?->getSampled() ) {
-				self::$spans = new RequestSpans( $hub, $transaction );
+				self::$spans = new RequestSpans(
+					$hub,
+					$transaction,
+					self::spanLimit( $GLOBALS['wgMooncellSentryMaxIoSpans'] ),
+					self::spanLimit( $GLOBALS['wgMooncellSentryMaxParserSpans'] )
+				);
 			}
 		}
 		// Include post-send updates and the shutdown handlers already registered by MW and the SDK.
 		register_shutdown_function( self::finishRequest( ... ) );
 		self::$shutdownRegistered = true;
+	}
+
+	private static function spanLimit( mixed $value ): int {
+		return is_int( $value ) ? max( 0, $value ) : 0;
 	}
 
 	private static function finishRequest(): void {

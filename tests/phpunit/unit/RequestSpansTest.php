@@ -21,7 +21,7 @@ class RequestSpansTest extends MediaWikiUnitTestCase {
 		$this->root = new Transaction( TransactionContext::make()->setSampled( true ), $this->hub );
 		$this->root->initSpanRecorder();
 		$this->hub->setSpan( $this->root );
-		$this->spans = new RequestSpans( $this->hub, $this->root );
+		$this->spans = new RequestSpans( $this->hub, $this->root, 100, 20 );
 	}
 
 	public function testSpanBudgetsKeepTotalsAndNeverSkipWork(): void {
@@ -40,6 +40,36 @@ class RequestSpansTest extends MediaWikiUnitTestCase {
 		$this->assertCount( 120, $children );
 		$this->assertSame( 'mw.parser', $children[100]->getOp() );
 		$this->assertSame( $this->root, $this->hub->getSpan() );
+	}
+
+	public function testHigherLimitsAllowMoreSpansWithoutReportingTruncation(): void {
+		$spans = new RequestSpans( $this->hub, $this->root, 125, 30 );
+		for ( $i = 0; $i < 125; $i++ ) {
+			$spans->query( 'SELECT 1' );
+		}
+		for ( $i = 0; $i < 30; $i++ ) {
+			$spans->measure( 'mw.parser', 'render', static fn () => true );
+		}
+		$spans->finish();
+		$this->assertCount( 156, $this->root->getSpanRecorder()->getSpans() );
+		$this->assertArrayNotHasKey( 'mw.spans.io_limited', $this->root->getData() );
+		$this->assertArrayNotHasKey( 'mw.spans.parser_limited', $this->root->getData() );
+	}
+
+	public function testSharedIoLimitAndDisabledParser(): void {
+		$spans = new RequestSpans( $this->hub, $this->root, 1, 0 );
+		$spans->query( 'SELECT 1' );
+		$scope = $spans->memcached( 'get' );
+		usleep( 3000 );
+		unset( $scope );
+		$output = $this->createMock( ParserOutput::class );
+		$output->method( 'getTimeProfile' )->willReturn( 0.02 );
+		$spans->parserTiming( $output );
+		$spans->finish();
+		$this->assertCount( 2, $this->root->getSpanRecorder()->getSpans() );
+		$this->assertSame( 1, $this->root->getData( 'mw.memcached.count' ) );
+		$this->assertTrue( $this->root->getData( 'mw.spans.io_limited' ) );
+		$this->assertTrue( $this->root->getData( 'mw.spans.parser_limited' ) );
 	}
 
 	public function testParserOutsideContentRenderer(): void {

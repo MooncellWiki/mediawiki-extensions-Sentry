@@ -83,6 +83,10 @@ function wfSentryTestSettings( SettingsBuilder $settings ): void {
 	if ( $scenario === 'no-spans' ) {
 		$GLOBALS['wgMooncellSentrySpans'] = false;
 	}
+	if ( $scenario === 'span-limits' ) {
+		$GLOBALS['wgMooncellSentryMaxIoSpans'] = 0;
+		$GLOBALS['wgMooncellSentryMaxParserSpans'] = 2;
+	}
 	if ( $scenario === 'custom-backends' ) {
 		$GLOBALS['wgLBFactoryConf']['profiler'] = 'strlen';
 		$GLOBALS['wgObjectCaches']['memcached-pecl']['class'] = Wikimedia\ObjectCache\HashBagOStuff::class;
@@ -215,6 +219,7 @@ wfSentryTestRecord( [
 http_response_code( 200 );
 switch ( $scenario ) {
 	case 'spans':
+	case 'span-limits':
 	case 'no-spans':
 	case 'custom-backends':
 		$services = MediaWikiServices::getInstance();
@@ -228,7 +233,7 @@ switch ( $scenario ) {
 			'memcached' => $config->get( 'ObjectCaches' )['memcached-pecl']['class'],
 			'sql' => $profiler,
 		] );
-		if ( $scenario === 'spans' ) {
+		if ( $scenario === 'spans' || $scenario === 'span-limits' ) {
 			require __DIR__ . '/spans.php';
 		}
 		break;

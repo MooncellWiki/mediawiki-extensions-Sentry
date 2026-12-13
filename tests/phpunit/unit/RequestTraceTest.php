@@ -298,6 +298,18 @@ class RequestTraceTest extends MediaWikiUnitTestCase {
 		], $records['result'][0] );
 	}
 
+	public function testSiteSpanLimits(): void {
+		$records = $this->runFixture( 'managed', 'span-limits' );
+		$transaction = $records['transaction'][0];
+		$this->assertSame( [ 'mw.parser_cache.get', 'mw.parser' ], array_column( $transaction['spans'], 'op' ) );
+		$this->assertArrayHasKey( 'mw.parser.wall_ms', $transaction['spans'][1]['data'] );
+		$this->assertSame( 1, $transaction['data']['mw.db.count'] );
+		$this->assertTrue( $transaction['data']['mw.spans.io_limited'] );
+		$this->assertTrue( $transaction['data']['mw.spans.parser_limited'] );
+		$this->assertTrue( $records['result'][0]['hit'] );
+		$this->assertSame( 'cache failure', $records['result'][0]['exception'] );
+	}
+
 	public function testDisableSpansWithoutDisablingTransaction(): void {
 		$records = $this->runFixture( 'managed', 'no-spans' );
 		$this->assertFalse( $records['setup'][0]['recording'] );

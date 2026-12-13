@@ -41,7 +41,16 @@ $wgMooncellSentryOptions = [ 'traces_sample_rate' => 0.05 ];
 
 直接调用 `Parser::parse` 时，扩展会用 `ParserLimitReportPrepare` 提供的耗时补记 span。此时已执行的 SQL 和缓存操作仍挂在执行时的父 span 下。旧修订的 `RevisionOutputCache` 不在 ParserCache 埋点范围内。
 
-每个请求最多记录 100 个 SQL 和 Memcached 子 span，另留 20 个给解析和 ParserCache。低于阈值或超过上限的 I/O 仍计入请求的 `mw.db.count`、`mw.db.duration_ms`、`mw.memcached.count` 和 `mw.memcached.duration_ms`。父 span 耗时包含子操作，排查时不要相加。
+每个采样请求默认最多记录 100 个 SQL 和 Memcached 子 span，解析和 ParserCache 另有 20 个。可在站点的 `LocalSettings.php` 或 Mooncell 的 `post-config.php` 中单独调整任一组。下例将两组上限分别调高到 250 和 50。
+
+```php
+$wgMooncellSentryMaxIoSpans = 250;
+$wgMooncellSentryMaxParserSpans = 50;
+```
+
+请使用非负整数。设为 `0` 可关闭该组的子 span，负数或非整数按 `0` 处理。Sentry PHP SDK 4.34 和 4.40 默认每个事务最多记录 1,000 个子 span，所有埋点共享这一上限。
+
+当扩展因上限省略子 span 时，请求上会出现 `mw.spans.io_limited = true` 或 `mw.spans.parser_limited = true`。低于 1 毫秒的 Memcached 操作不占额度。低于阈值或超过上限的 I/O 仍计入请求的 `mw.db.count`、`mw.db.duration_ms`、`mw.memcached.count` 和 `mw.memcached.duration_ms`。父 span 耗时包含子操作，排查时不要相加。
 
 扩展保留已有的数据库 profiler 和自定义缓存实现。启用 SQL 埋点后，MediaWiki 会在调用 profiler 前泛化 SQL，未采样请求也可能产生这部分开销。
 
