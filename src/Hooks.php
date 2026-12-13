@@ -3,7 +3,11 @@
 namespace MediaWiki\Extension\Sentry;
 
 use ErrorException;
+use MediaWiki\Content\Renderer\ContentRenderer;
 use MediaWiki\Context\RequestContext;
+use MediaWiki\MediaWikiServices;
+use MediaWiki\Parser\ParserCacheFactory;
+use MediaWiki\Parser\ParserOutput;
 use MediaWiki\Request\WebRequest;
 use MediaWiki\SpecialPage\SpecialPage;
 use Sentry\Event;
@@ -11,9 +15,13 @@ use Sentry\EventType;
 use Sentry\SentrySdk;
 use Sentry\State\Scope;
 use Throwable;
+use Wikimedia\ObjectCache\MemcachedPeclBagOStuff;
+use Wikimedia\ScopedCallback;
 
 final class Hooks {
 	private static ?RequestTrace $requestTrace = null;
+	private static bool $instrumentationEnabled = false;
+	private static ?RequestSpans $spans = null;
 
 	/** True when this extension initialized the SDK and owns exception capture. */
 	private static bool $captureExceptions = false;
@@ -57,12 +65,57 @@ final class Hooks {
 			}
 		} );
 		self::$captureExceptions = $dsn !== '';
+		if ( MW_ENTRY_POINT !== 'cli' && $GLOBALS['wgMooncellSentrySpans'] ) {
+			self::$instrumentationEnabled = true;
+			self::registerInstrumentation();
+		}
 		register_shutdown_function( static function () {
 			// Setup can terminate before ExtensionFunctions gets to register the normal finalizer.
 			if ( !self::$shutdownRegistered ) {
 				self::finishRequest();
 			}
 		} );
+	}
+
+	/** Install before MW builds the DB, cache and renderer services, which can precede onSetup. */
+	private static function registerInstrumentation(): void {
+		global $wgLBFactoryConf, $wgObjectCaches, $wgProfiler;
+
+		// Leave explicit profilers and non-standard cache backends alone.
+		if ( !array_key_exists( 'profiler', $wgLBFactoryConf ) && !$wgProfiler ) {
+			$wgLBFactoryConf['profiler'] = [ self::class, 'onQuery' ];
+		}
+		if ( ( $wgObjectCaches['memcached-pecl']['class'] ?? null ) === MemcachedPeclBagOStuff::class
+			&& !isset( $wgObjectCaches['memcached-pecl']['factory'] )
+		) {
+			$wgObjectCaches['memcached-pecl']['class'] = TracingMemcached::class;
+		}
+	}
+
+	public static function onMediaWikiServices( MediaWikiServices $services ): void {
+		if ( !self::$instrumentationEnabled ) {
+			return;
+		}
+		$services->addServiceManipulator( 'ContentRenderer',
+			static fn ( ContentRenderer $renderer ) => new TracingContentRenderer( $renderer ) );
+		$services->addServiceManipulator( 'ParserCacheFactory',
+			static fn ( ParserCacheFactory $factory ) => new TracingParserCacheFactory( $factory ) );
+	}
+
+	/**
+	 * @param \MediaWiki\Parser\Parser $parser
+	 * @param ParserOutput $output
+	 */
+	public static function onParserLimitReportPrepare( $parser, ParserOutput $output ): void {
+		self::$spans?->parserTiming( $output );
+	}
+
+	public static function spans(): ?RequestSpans {
+		return self::$spans;
+	}
+
+	public static function onQuery( string $query ): ?ScopedCallback {
+		return self::$spans?->query( $query );
 	}
 
 	public static function onSetup(): void {
@@ -72,6 +125,10 @@ final class Hooks {
 		}
 		if ( MW_ENTRY_POINT !== 'cli' ) {
 			self::$requestTrace = new RequestTrace( $hub, MW_ENTRY_POINT, RequestContext::getMain()->getRequest() );
+			$transaction = $hub->getTransaction();
+			if ( self::$instrumentationEnabled && $transaction?->getSampled() ) {
+				self::$spans = new RequestSpans( $hub, $transaction );
+			}
 		}
 		// Include post-send updates and the shutdown handlers already registered by MW and the SDK.
 		register_shutdown_function( self::finishRequest( ... ) );
@@ -79,6 +136,8 @@ final class Hooks {
 	}
 
 	private static function finishRequest(): void {
+		self::$spans?->finish();
+		self::$spans = null;
 		try {
 			if ( self::$requestTrace !== null ) {
 				self::$requestTrace->finish( http_response_code() ?: 200, self::$shutdownErrorType );

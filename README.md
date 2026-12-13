@@ -27,6 +27,24 @@ $wgMooncellSentryOptions = [ 'traces_sample_rate' => 0.05 ];
 
 **从旧站点配置迁移时**，先部署含扩展的新镜像，保持扩展 DSN 为空，让原有 SDK 继续上报。随后在同一次配置变更中移除旧的 `Sentry\init()` 和 `LogException` 回调，设置 `$wgMooncellSentryDsn`，避免重复上报。回退旧镜像前，先恢复旧站点配置。
 
+## 请求耗时
+
+默认只为采样命中的 Web transaction 创建子 span。设 `$wgMooncellSentrySpans = false;` 可关闭下表中的埋点，保留请求级追踪、错误、日志和性能剖析。
+
+| Sentry 中的 `span.op` | 计时范围 |
+| --- | --- |
+| `db.sql.query` | MediaWiki 数据库查询。描述只包含操作名和泛化 SQL 的哈希指纹，可按描述分组查重复查询。 |
+| `cache.get`、`cache.set`、`cache.getmulti` 等 | `memcached-pecl` 后端耗时至少 1 ms 的操作。省略缓存键、值和 CAS 令牌。 |
+| `mw.parser` | `ContentRenderer::getParserOutput`，包含下层的 SQL 和缓存操作。解析器提供计时报告时，可查看 `mw.parser.wall_ms` 和 `mw.parser.cpu_ms`。 |
+| `mw.parser_cache.get` | `ParserCache::get` 和 `getDirty`。按 `cache.hit` 查看最终命中结果，`mw.allow_outdated` 表示是否允许旧内容。 |
+| `mw.parser_cache.save` | `ParserCache::save` 调用，包含因过滤条件跳过写入的情况。 |
+
+直接调用 `Parser::parse` 时，扩展会用 `ParserLimitReportPrepare` 提供的耗时补记 span。此时已执行的 SQL 和缓存操作仍挂在执行时的父 span 下。旧修订的 `RevisionOutputCache` 不在 ParserCache 埋点范围内。
+
+每个请求最多记录 100 个 SQL 和 Memcached 子 span，另留 20 个给解析和 ParserCache。低于阈值或超过上限的 I/O 仍计入请求的 `mw.db.count`、`mw.db.duration_ms`、`mw.memcached.count` 和 `mw.memcached.duration_ms`。父 span 耗时包含子操作，排查时不要相加。
+
+扩展保留已有的数据库 profiler 和自定义缓存实现。启用 SQL 埋点后，MediaWiki 会在调用 profiler 前泛化 SQL，未采样请求也可能产生这部分开销。
+
 ## 排查
 
 - 从错误事件的 trace 链接查看已采样的 transaction 和性能剖析，也可按 `mw_request_id` 查找同一请求的事件。Web transaction 以入口命名，例如 `index` 或 `api`。
@@ -38,7 +56,7 @@ $wgMooncellSentryOptions = [ 'traces_sample_rate' => 0.05 ];
 在已安装开发依赖的 MediaWiki 根目录运行：
 
 ```sh
-vendor/bin/phpunit extensions/Sentry/tests/phpunit/unit/RequestTraceTest.php
+vendor/bin/phpunit extensions/Sentry/tests/phpunit/unit
 ```
 
 ## 许可证
