@@ -127,6 +127,7 @@ class RequestTraceTest extends MediaWikiUnitTestCase {
 		$setup = $records['setup'][0];
 		$this->assertSame( $mode !== 'disabled', $setup['client'] );
 		$this->assertSame( $entryPoint !== 'cli' && $mode !== 'disabled', $setup['tracing'] );
+		$this->assertSame( $setup['tracing'] && $scenario !== 'unsampled', $setup['recording'] );
 		if ( $mode === 'disabled' ) {
 			$this->assertSame( [ 'setup' ], array_keys( $records ) );
 			return;
@@ -270,6 +271,72 @@ class RequestTraceTest extends MediaWikiUnitTestCase {
 		} else {
 			$this->assertSame( $expected, $data['mw.action'] );
 		}
+	}
+
+	public function testSpanWiring(): void {
+		$records = $this->runFixture( 'managed', 'spans' );
+		$wiring = $records['wiring'][0];
+		$this->assertSame( [ \MediaWiki\Extension\Sentry\Hooks::class, 'onQuery' ], $wiring['sql'] );
+		$this->assertSame( \MediaWiki\Extension\Sentry\TracingParserCache::class, $wiring['cache'] );
+		$this->assertSame( \MediaWiki\Extension\Sentry\TracingContentRenderer::class, $wiring['renderer'] );
+		$this->assertSame( \MediaWiki\Extension\Sentry\TracingMemcached::class, $wiring['memcached'] );
+		$spans = $records['transaction'][0]['spans'];
+		$this->assertSame( [
+			'mw.parser_cache.get', 'mw.parser', 'db.sql.query', 'mw.parser_cache.save',
+			'mw.parser_cache.get', 'mw.parser_cache.get',
+		], array_column( $spans, 'op' ) );
+		$this->assertFalse( $spans[0]['data']['cache.hit'] );
+		$this->assertTrue( $spans[4]['data']['cache.hit'] );
+		$this->assertArrayHasKey( 'mw.parser.wall_ms', $spans[1]['data'] );
+		$this->assertSame( $spans[1]['id'], $spans[2]['parent'] );
+		$this->assertSame( 'SELECT', $spans[2]['data']['db.operation'] );
+		$this->assertSame( 'internal_error', $spans[5]['status'] );
+		$this->assertStringNotContainsString( 'private-', json_encode( $spans ) );
+		$this->assertSame( [
+			'type' => 'result', 'miss' => true, 'hit' => true,
+			'exception' => 'cache failure', 'restored' => true,
+		], $records['result'][0] );
+	}
+
+	public function testSiteSpanLimits(): void {
+		$records = $this->runFixture( 'managed', 'span-limits' );
+		$transaction = $records['transaction'][0];
+		$this->assertSame( [ 'mw.parser_cache.get', 'mw.parser' ], array_column( $transaction['spans'], 'op' ) );
+		$this->assertArrayHasKey( 'mw.parser.wall_ms', $transaction['spans'][1]['data'] );
+		$this->assertSame( 1, $transaction['data']['mw.db.count'] );
+		$this->assertTrue( $transaction['data']['mw.spans.io_limited'] );
+		$this->assertTrue( $transaction['data']['mw.spans.parser_limited'] );
+		$this->assertTrue( $records['result'][0]['hit'] );
+		$this->assertSame( 'cache failure', $records['result'][0]['exception'] );
+	}
+
+	public function testDisableSpansWithoutDisablingTransaction(): void {
+		$records = $this->runFixture( 'managed', 'no-spans' );
+		$this->assertFalse( $records['setup'][0]['recording'] );
+		$this->assertNull( $records['wiring'][0]['sql'] );
+		$this->assertSame( \MediaWiki\Parser\ParserCache::class, $records['wiring'][0]['cache'] );
+		$this->assertSame( \MediaWiki\Content\Renderer\ContentRenderer::class, $records['wiring'][0]['renderer'] );
+		$this->assertSame( \Wikimedia\ObjectCache\MemcachedPeclBagOStuff::class, $records['wiring'][0]['memcached'] );
+		$this->assertSame( [], $records['transaction'][0]['spans'] );
+	}
+
+	public function testCustomBackends(): void {
+		$wiring = $this->runFixture( 'managed', 'custom-backends' )['wiring'][0];
+		$this->assertSame( 'strlen', $wiring['sql'] );
+		$this->assertSame( \Wikimedia\ObjectCache\HashBagOStuff::class, $wiring['memcached'] );
+	}
+
+	public function testMemcachedMerge(): void {
+		if ( !extension_loaded( 'memcached' ) ) {
+			$this->markTestSkipped( 'Requires PECL memcached' );
+		}
+		$records = $this->runFixture( 'managed', 'memcached' );
+		$this->assertTrue( $records['merge'][0]['ok'] );
+		$transaction = $records['transaction'][0];
+		$this->assertSame( 2, $transaction['data']['mw.memcached.count'] );
+		$this->assertSame( [ 'cache.get', 'cache.cas' ], array_column( $transaction['spans'], 'op' ) );
+		$this->assertGreaterThanOrEqual( 1, min( array_column( $transaction['spans'], 'ms' ) ) );
+		$this->assertStringNotContainsString( 'private-', json_encode( $transaction ) );
 	}
 
 	private function runFixture(

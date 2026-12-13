@@ -2,6 +2,7 @@
 
 use MediaWiki\Context\RequestContext;
 use MediaWiki\Deferred\DeferredUpdates;
+use MediaWiki\Extension\Sentry\Hooks;
 use MediaWiki\HookContainer\HookRunner;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Request\WebRequest;
@@ -16,6 +17,7 @@ use Sentry\Logs\Log;
 use Sentry\SentrySdk;
 use Sentry\State\Scope;
 use Sentry\Tracing\SamplingContext;
+use Sentry\Tracing\Span;
 use Sentry\Transport\Result;
 use Sentry\Transport\ResultStatus;
 use Sentry\Transport\TransportInterface;
@@ -75,6 +77,20 @@ function wfSentryTestSettings( SettingsBuilder $settings ): void {
 
 	wfLoadExtension( 'Sentry' );
 	wfLoadExtension( 'SentryTestPeer', __DIR__ . '/peer.json' );
+	if ( $scenario === 'memcached' ) {
+		$GLOBALS['wgMemCachedServers'] = [ 'localhost:11211' ];
+	}
+	if ( $scenario === 'no-spans' ) {
+		$GLOBALS['wgMooncellSentrySpans'] = false;
+	}
+	if ( $scenario === 'span-limits' ) {
+		$GLOBALS['wgMooncellSentryMaxIoSpans'] = 0;
+		$GLOBALS['wgMooncellSentryMaxParserSpans'] = 2;
+	}
+	if ( $scenario === 'custom-backends' ) {
+		$GLOBALS['wgLBFactoryConf']['profiler'] = 'strlen';
+		$GLOBALS['wgObjectCaches']['memcached-pecl']['class'] = Wikimedia\ObjectCache\HashBagOStuff::class;
+	}
 	$dsn = 'https://public@example.invalid/1';
 	$options = [
 		'traces_sample_rate' => $scenario === 'unsampled' ? 0.0 : 1.0,
@@ -92,6 +108,15 @@ function wfSentryTestSettings( SettingsBuilder $settings ): void {
 					'status' => $event->getContexts()['trace']['status'] ?? null,
 					'http_status' => $event->getContexts()['response']['status_code'] ?? null,
 					'data' => $event->getContexts()['trace']['data'] ?? [],
+					'spans' => array_map( static fn ( Span $span ) => [
+						'op' => $span->getOp(),
+						'status' => (string)$span->getStatus(),
+						'description' => $span->getDescription(),
+						'data' => $span->getData(),
+						'id' => (string)$span->getSpanId(),
+						'parent' => (string)$span->getParentSpanId(),
+						'ms' => 1000 * ( $span->getEndTimestamp() - $span->getStartTimestamp() ),
+					], $event->getSpans() ),
 					'logs' => array_map( static fn ( Log $log ) => [
 						'body' => $log->getBody(), 'trace' => $log->getTraceId(),
 					], $event->getLogs() ),
@@ -185,6 +210,7 @@ wfSentryTestRecord( [
 	'type' => 'setup',
 	'client' => $options !== null,
 	'tracing' => SentrySdk::getCurrentHub()->getTransaction() !== null,
+	'recording' => Hooks::spans() !== null,
 	'request_id' => WebRequest::getRequestId(),
 	'error_rate' => $options?->getSampleRate(),
 	'profile_rate' => $options?->getProfilesSampleRate(),
@@ -192,6 +218,44 @@ wfSentryTestRecord( [
 ] );
 http_response_code( 200 );
 switch ( $scenario ) {
+	case 'spans':
+	case 'span-limits':
+	case 'no-spans':
+	case 'custom-backends':
+		$services = MediaWikiServices::getInstance();
+		$config = $services->getMainConfig();
+		$profiler = $config->get( 'LBFactoryConf' )['profiler'] ?? null;
+		$cache = $services->getParserCache();
+		wfSentryTestRecord( [
+			'type' => 'wiring',
+			'cache' => get_class( $cache ),
+			'renderer' => get_class( $services->getContentRenderer() ),
+			'memcached' => $config->get( 'ObjectCaches' )['memcached-pecl']['class'],
+			'sql' => $profiler,
+		] );
+		if ( $scenario === 'spans' || $scenario === 'span-limits' ) {
+			require __DIR__ . '/spans.php';
+		}
+		break;
+	case 'memcached':
+		$cache = MediaWikiServices::getInstance()->getObjectCacheFactory()->getInstance( 'memcached-pecl' );
+		// Exercise the real backend's get-with-token and CAS without a network connection.
+		$client = new class extends Memcached {
+			public function get( string $key, ?callable $cache_cb = null, int $get_flags = 0 ): mixed {
+				usleep( 3000 );
+				return [ 'value' => 'private-value', 'cas' => 123 ];
+			}
+
+			/** @inheritDoc */
+			public function cas( $cas_token, $key, $value, $expiration = 0 ): bool {
+				usleep( 3000 );
+				return $cas_token === 123 && $value === 'private-value-changed';
+			}
+		};
+		( new ReflectionProperty( $cache, 'client' ) )->setValue( $cache, $client );
+		$ok = $cache->merge( 'private-key', static fn ( $cache, $key, $value ) => "$value-changed" );
+		wfSentryTestRecord( [ 'type' => 'merge', 'ok' => $ok ] );
+		break;
 	case 'error-mask':
 		error_reporting( E_ALL );
 		trigger_error( 'excluded warning', E_USER_WARNING );

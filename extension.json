@@ -19,11 +19,25 @@
 	},
 	"Hooks": {
 		"LogException": "MediaWiki\\Extension\\Sentry\\Hooks::onLogException",
+		"MediaWikiServices": "MediaWiki\\Extension\\Sentry\\Hooks::onMediaWikiServices",
+		"ParserLimitReportPrepare": "MediaWiki\\Extension\\Sentry\\Hooks::onParserLimitReportPrepare",
 		"SpecialPageBeforeExecute": "MediaWiki\\Extension\\Sentry\\Hooks::onSpecialPageBeforeExecute"
 	},
 	"manifest_version": 2,
 	"callback": "MediaWiki\\Extension\\Sentry\\Hooks::onRegistration",
 	"config": {
+		"MooncellSentrySpans": {
+			"value": true,
+			"description": "Trace SQL, PECL Memcached, content rendering and ParserCache on sampled web requests."
+		},
+		"MooncellSentryMaxIoSpans": {
+			"value": 100,
+			"description": "Maximum combined SQL and Memcached spans per sampled request. Set to 0 to keep only I/O totals."
+		},
+		"MooncellSentryMaxParserSpans": {
+			"value": 20,
+			"description": "Maximum combined parser and ParserCache spans per sampled request. Set to 0 to omit these spans."
+		},
 		"MooncellSentryDsn": {
 			"value": "",
 			"description": "Site DSN. Empty keeps SDK initialization/exception capture disabled (legacy externally initialized clients can still be traced)."
